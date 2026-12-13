@@ -16,46 +16,46 @@ export async function sendContactEmail(
         return transport.sendMail({ ...mail, from: user });
     }
 
-    if (provider !== "resend") {
+    if (provider !== "brevo") {
         throw Object.assign(new Error("Unknown contact email provider"), {
             code: "CONTACT_EMAIL_PROVIDER_INVALID"
         });
     }
 
-    const apiKey = env.RESEND_API_KEY?.trim();
+    const apiKey = env.BREVO_API_KEY?.trim();
     const from = env.CONTACT_EMAIL_FROM?.trim();
     if (!apiKey || !from) {
-        throw Object.assign(new Error("Resend sender or API key is not configured"), {
-            code: "CONTACT_RESEND_NOT_CONFIGURED"
+        throw Object.assign(new Error("Brevo sender or API key is not configured"), {
+            code: "CONTACT_BREVO_NOT_CONFIGURED"
         });
     }
 
-    const response = await fetchImpl("https://api.resend.com/emails", {
+    const response = await fetchImpl("https://api.brevo.com/v3/smtp/email", {
         method: "POST",
         headers: {
-            Authorization: `Bearer ${apiKey}`,
+            "api-key": apiKey,
+            Accept: "application/json",
             "Content-Type": "application/json"
         },
         body: JSON.stringify({
-            from,
-            to: mail.to,
-            reply_to: mail.replyTo,
+            sender: { email: from, name: "SK Enterprise Website" },
+            to: mail.to.map(email => ({ email })),
+            replyTo: { email: mail.replyTo },
             subject: mail.subject,
-            text: mail.text,
-            html: mail.html
+            htmlContent: mail.html
         }),
         signal: AbortSignal.timeout(10000)
     });
     if (!response.ok) {
         throw Object.assign(new Error("Contact email provider rejected the request"), {
-            code: "CONTACT_RESEND_REJECTED",
+            code: "CONTACT_BREVO_REJECTED",
             responseCode: response.status
         });
     }
     const result = await response.json();
-    if (typeof result.id !== "string" || !result.id) {
+    if (typeof result?.messageId !== "string" || !result.messageId.trim()) {
         throw Object.assign(new Error("Contact email provider did not confirm acceptance"), {
-            code: "CONTACT_RESEND_NO_ID"
+            code: "CONTACT_BREVO_NO_ID"
         });
     }
     return result;
