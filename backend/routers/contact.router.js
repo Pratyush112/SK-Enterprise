@@ -1,5 +1,6 @@
 import express from 'express';
 import nodemailer from 'nodemailer';
+import { sendContactEmail } from '../services/contact-email.js';
 import { body, validationResult } from 'express-validator';
 
 const router = express.Router();
@@ -34,16 +35,7 @@ router.post("/", contactValidationRules, async (req, res) => {
     const emailSubject = subject || `New Contact Form Inquiry from ${name}`;
 
     try {
-        const transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: process.env.EMAIL_USER,
-                pass: process.env.EMAIL_PASS
-            }
-        });
-
         const mailOptions = {
-            from: process.env.EMAIL_USER || 'skenterprise2989@gmail.com', // Fixed authenticated sender
             replyTo: email, // Set reply-to as user's email to prevent spoofing
             to: ['skenterprise2989@gmail.com', 'saha.biswa2013@gmail.com'],
             subject: emailSubject,
@@ -62,10 +54,15 @@ router.post("/", contactValidationRules, async (req, res) => {
             `
         };
 
-        await transporter.sendMail(mailOptions);
+        await sendContactEmail(mailOptions, {
+            createSmtpTransport: nodemailer.createTransport
+        });
         return res.status(200).json({ message: "Email sent successfully" });
     } catch (error) {
-        console.error("Error sending email:", error);
+        console.error("Error sending email:", {
+            code: error.code || error.name,
+            status: error.responseCode || null
+        });
         return res.status(500).json({ error: "Internal server error" });
     }
 });
