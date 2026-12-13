@@ -9,16 +9,18 @@ const mail = {
     text: "Example contact message",
     html: "<p>Example contact message</p>"
 };
-const brevoEnv = {
-    CONTACT_EMAIL_PROVIDER: "brevo",
-    CONTACT_EMAIL_FROM: "contact@example.com",
-    BREVO_API_KEY: "fake-key"
+const gmailEnv = {
+    CONTACT_EMAIL_PROVIDER: "gmail-api",
+    CONTACT_EMAIL_FROM: "sender@example.com",
+    GMAIL_CLIENT_ID: "test-client",
+    GMAIL_CLIENT_SECRET: "test-secret",
+    GMAIL_REFRESH_TOKEN: "test-refresh"
 };
 
-test("keeps SMTP as the default and uses the authenticated address", async () => {
+test("keeps SMTP as the default until the approved rollout", async () => {
     let captured;
     await sendContactEmail(mail, {
-        env: { EMAIL_USER: "sender@example.com", EMAIL_PASS: "fake-app-password" },
+        env: { EMAIL_USER: "sender@example.com", EMAIL_PASS: "test-password" },
         createSmtpTransport: options => ({
             sendMail: async input => { captured = { options, input }; }
         })
@@ -27,44 +29,76 @@ test("keeps SMTP as the default and uses the authenticated address", async () =>
     assert.deepEqual(captured.input, { ...mail, from: "sender@example.com" });
 });
 
-test("sends with HTTPS using the configured sender and visitor reply-to", async () => {
-    const out = await sendContactEmail(mail, {
-        env: brevoEnv,
+test("requests an access token then sends base64url MIME while preserving the visitor Reply-To", async () => {
+    const mime = Buffer.from("From: sender@example.com\r\nReply-To: visitor@example.com\r\n\r\nEnquiry");
+    const urls = [];
+    const result = await sendContactEmail(mail, {
+        env: gmailEnv,
         createSmtpTransport: () => assert.fail("must not use SMTP"),
+        composeMime: async options => {
+            assert.deepEqual(options, { ...mail, from: "sender@example.com" });
+            return mime;
+        },
         fetchImpl: async (url, options) => {
-            assert.equal(url, "https://api.brevo.com/v3/smtp/email");
+            urls.push(url);
             assert.equal(options.method, "POST");
-            assert.equal(options.headers["api-key"], "fake-key");
-            assert.deepEqual(JSON.parse(options.body), {
-                sender: { email: brevoEnv.CONTACT_EMAIL_FROM, name: "SK Enterprise Website" },
-                to: mail.to.map(email => ({ email })),
-                replyTo: { email: mail.replyTo },
-                subject: mail.subject, htmlContent: mail.html
-            });
             assert.ok(options.signal);
-            return { ok: true, json: async () => ({ messageId: "accepted-id" }) };
+            if (urls.length === 1) {
+                assert.deepEqual(Object.fromEntries(options.body), {
+                    grant_type: "refresh_token", client_id: "test-client",
+                    client_secret: "test-secret", refresh_token: "test-refresh"
+                });
+                return { ok: true, json: async () => ({ access_token: "test-token" }) };
+            }
+            assert.equal(options.headers.Authorization, "Bearer test-token");
+            assert.deepEqual(Buffer.from(JSON.parse(options.body).raw, "base64url"), mime);
+            return { ok: true, json: async () => ({ id: "accepted-id" }) };
         }
     });
-    assert.equal(out.messageId, "accepted-id");
+    assert.deepEqual(urls, [
+        "https://oauth2.googleapis.com/token",
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+    ]);
+    assert.equal(result.id, "accepted-id");
 });
 
-test("fails without configured Brevo credentials, before any request", async () => {
+test("fails before contacting Google when credentials are missing", async () => {
     await assert.rejects(sendContactEmail(mail, {
-        env: { ...brevoEnv, BREVO_API_KEY: "" },
-        fetchImpl: () => assert.fail("must not send")
-    }), { code: "CONTACT_BREVO_NOT_CONFIGURED" });
+        env: { ...gmailEnv, GMAIL_REFRESH_TOKEN: "" },
+        fetchImpl: () => assert.fail("must not call Google")
+    }), { code: "CONTACT_GMAIL_NOT_CONFIGURED" });
 });
 
-test("rejects provider errors and missing acceptance IDs", async () => {
-    await assert.rejects(sendContactEmail(mail, {
-        env: brevoEnv, fetchImpl: async () => ({ ok: false, status: 403 })
-    }), { code: "CONTACT_BREVO_REJECTED", responseCode: 403 });
-    await assert.rejects(sendContactEmail(mail, {
-        env: brevoEnv, fetchImpl: async () => ({ ok: true, json: async () => ({}) })
-    }), { code: "CONTACT_BREVO_NO_ID" });
+test("stops after a rejected refresh or missing access token", async () => {
+    for (const [reply, expected] of [
+        [{ ok: false, status: 400 }, { code: "CONTACT_GMAIL_OAUTH_REJECTED", responseCode: 400 }],
+        [{ ok: true, json: async () => ({}) }, { code: "CONTACT_GMAIL_NO_ACCESS_TOKEN" }]
+    ]) {
+        let calls = 0;
+        await assert.rejects(sendContactEmail(mail, {
+            env: gmailEnv, composeMime: () => assert.fail("must not compose"),
+            fetchImpl: async () => { calls++; return reply; }
+        }), expected);
+        assert.equal(calls, 1);
+    }
 });
 
-test("does not silently fall back to SMTP for an unknown provider", async () => {
+test("does not report success for a rejected send or missing Gmail message ID", async () => {
+    for (const [reply, expected] of [
+        [{ ok: false, status: 403 }, { code: "CONTACT_GMAIL_SEND_REJECTED", responseCode: 403 }],
+        [{ ok: true, json: async () => ({}) }, { code: "CONTACT_GMAIL_NO_ID" }]
+    ]) {
+        await assert.rejects(sendContactEmail(mail, {
+            env: gmailEnv,
+            composeMime: async () => Buffer.from("example message"),
+            fetchImpl: async url => url.includes("oauth2.googleapis.com")
+                ? { ok: true, json: async () => ({ access_token: "test-token" }) }
+                : reply
+        }), expected);
+    }
+});
+
+test("does not fall back to SMTP for an unknown provider", async () => {
     await assert.rejects(sendContactEmail(mail, {
         env: { CONTACT_EMAIL_PROVIDER: "other" },
         createSmtpTransport: () => assert.fail("must not send through SMTP"),
