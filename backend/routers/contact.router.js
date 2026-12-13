@@ -55,7 +55,11 @@ router.post("/", contactValidationRules, async (req, res) => {
         };
 
         await sendContactEmail(mailOptions, {
-            createSmtpTransport: nodemailer.createTransport
+            createSmtpTransport: nodemailer.createTransport,
+            composeMime: async options => {
+                const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" });
+                return (await transport.sendMail(options)).message;
+            }
         });
         return res.status(200).json({ message: "Email sent successfully" });
     } catch (error) {
