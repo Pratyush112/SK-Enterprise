@@ -9,10 +9,10 @@ const mail = {
     text: "Example contact message",
     html: "<p>Example contact message</p>"
 };
-const resendEnv = {
-    CONTACT_EMAIL_PROVIDER: "resend",
-    CONTACT_EMAIL_FROM: "Website <contact@example.com>",
-    RESEND_API_KEY: "fake-key"
+const brevoEnv = {
+    CONTACT_EMAIL_PROVIDER: "brevo",
+    CONTACT_EMAIL_FROM: "contact@example.com",
+    BREVO_API_KEY: "fake-key"
 };
 
 test("keeps SMTP as the default and uses the authenticated address", async () => {
@@ -29,35 +29,45 @@ test("keeps SMTP as the default and uses the authenticated address", async () =>
 
 test("sends with HTTPS using the configured sender and visitor reply-to", async () => {
     const out = await sendContactEmail(mail, {
-        env: resendEnv,
+        env: brevoEnv,
         createSmtpTransport: () => assert.fail("must not use SMTP"),
         fetchImpl: async (url, options) => {
-            assert.equal(url, "https://api.resend.com/emails");
+            assert.equal(url, "https://api.brevo.com/v3/smtp/email");
             assert.equal(options.method, "POST");
-            assert.equal(options.headers.Authorization, "Bearer fake-key");
+            assert.equal(options.headers["api-key"], "fake-key");
             assert.deepEqual(JSON.parse(options.body), {
-                from: resendEnv.CONTACT_EMAIL_FROM, to: mail.to,
-                reply_to: mail.replyTo, subject: mail.subject, text: mail.text, html: mail.html
+                sender: { email: brevoEnv.CONTACT_EMAIL_FROM, name: "SK Enterprise Website" },
+                to: mail.to.map(email => ({ email })),
+                replyTo: { email: mail.replyTo },
+                subject: mail.subject, htmlContent: mail.html
             });
             assert.ok(options.signal);
-            return { ok: true, json: async () => ({ id: "accepted-id" }) };
+            return { ok: true, json: async () => ({ messageId: "accepted-id" }) };
         }
     });
-    assert.equal(out.id, "accepted-id");
+    assert.equal(out.messageId, "accepted-id");
 });
 
-test("fails without configured Resend credentials, before any request", async () => {
+test("fails without configured Brevo credentials, before any request", async () => {
     await assert.rejects(sendContactEmail(mail, {
-        env: { ...resendEnv, RESEND_API_KEY: "" },
+        env: { ...brevoEnv, BREVO_API_KEY: "" },
         fetchImpl: () => assert.fail("must not send")
-    }), { code: "CONTACT_RESEND_NOT_CONFIGURED" });
+    }), { code: "CONTACT_BREVO_NOT_CONFIGURED" });
 });
 
 test("rejects provider errors and missing acceptance IDs", async () => {
     await assert.rejects(sendContactEmail(mail, {
-        env: resendEnv, fetchImpl: async () => ({ ok: false, status: 403 })
-    }), { code: "CONTACT_RESEND_REJECTED", responseCode: 403 });
+        env: brevoEnv, fetchImpl: async () => ({ ok: false, status: 403 })
+    }), { code: "CONTACT_BREVO_REJECTED", responseCode: 403 });
     await assert.rejects(sendContactEmail(mail, {
-        env: resendEnv, fetchImpl: async () => ({ ok: true, json: async () => ({}) })
-    }), { code: "CONTACT_RESEND_NO_ID" });
+        env: brevoEnv, fetchImpl: async () => ({ ok: true, json: async () => ({}) })
+    }), { code: "CONTACT_BREVO_NO_ID" });
+});
+
+test("does not silently fall back to SMTP for an unknown provider", async () => {
+    await assert.rejects(sendContactEmail(mail, {
+        env: { CONTACT_EMAIL_PROVIDER: "other" },
+        createSmtpTransport: () => assert.fail("must not send through SMTP"),
+        fetchImpl: () => assert.fail("must not send through HTTPS")
+    }), { code: "CONTACT_EMAIL_PROVIDER_INVALID" });
 });
